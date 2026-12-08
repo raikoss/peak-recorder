@@ -107,6 +107,12 @@ textarea{resize:vertical;font-family:Sora,sans-serif}
 .plan-box{background:rgba(61,220,132,.08);border:1px solid rgba(61,220,132,.25);border-radius:9px;padding:8px 10px}
 .plan-label{font:600 10.5px Sora,sans-serif;color:#7fe8ad;letter-spacing:.08em}
 .plan-text{font:400 12px/1.5 Sora,sans-serif;color:#c6cde0;margin-top:3px;white-space:pre-wrap}
+.plan-box.editable{cursor:text}
+.plan-box textarea{display:block;width:100%;box-sizing:border-box}
+.plan-box.editable:hover{background:rgba(61,220,132,.12)}
+.plan-box.cplan-box{background:rgba(139,108,255,.08);border-color:rgba(139,108,255,.3);display:flex;flex-direction:column}
+.plan-box.cplan-box.editable:hover{background:rgba(139,108,255,.13)}
+.cplan-box .plan-label{color:#c3b3ff}
 .empty{font:400 13px Sora,sans-serif;color:#6d7694;padding:20px;text-align:center}
 
 /* ---- player page ---- */
@@ -341,6 +347,14 @@ function wireCommon() {
   document.querySelectorAll('[data-blur]').forEach(el => {
     el.addEventListener('blur', () => handlers[el.dataset.blur] && handlers[el.dataset.blur](el));
   });
+  // Acts on mousedown and keeps focus where it is, so the field being edited
+  // gets no blur (and no blur save) before the action runs.
+  document.querySelectorAll('[data-mousedown]').forEach(el => {
+    el.addEventListener('mousedown', e => {
+      e.preventDefault();
+      handlers[el.dataset.mousedown] && handlers[el.dataset.mousedown](el, el.dataset.arg);
+    });
+  });
   document.querySelectorAll('[data-input]').forEach(el => {
     el.addEventListener('input', () => handlers[el.dataset.input] && handlers[el.dataset.input](el));
   });
@@ -363,7 +377,9 @@ document.addEventListener('click', e => {
 const ui = { filter: '', filterStage: '', filterCharacter: '', charFilterOpen: false, selectedMatchId: null, revealSelected: false, activeTags: [], editingNoteId: null, editingTags: [],
   composerGame: null, editingGame: null, // composerGame null = auto (live) / whole-match (vod)
   settingsTab: 'recording', settingsSaved: false, showWsPassword: false,
-  selectedCharacter: null, charSearch: '', charSort: 'sets' };
+  selectedCharacter: null, charSearch: '', charSort: 'sets',
+  editingScoutPlan: null,
+  editingScoutCharPlan: null }; // charPlanKey() of the character plan open for editing in library scouting // lowercased opponent whose game plan is open for editing in library scouting
 
 // ================= LIBRARY (turn 2a) =================
 
@@ -491,7 +507,7 @@ function matchDetail(m, s) {
       ${m.notes.length === 0 ? '<div class="empty">No notes yet.</div>' : notesList(m)}
       ${composer(m, live)}
     </div>
-    <div class="side-col">${scoutingPanel(m.opponent, s)}</div>
+    <div class="side-col">${scoutingPanel(m.opponent, s, m)}</div>
   </div>`;
 }
 
@@ -631,7 +647,67 @@ function composer(m, live = true) {
   </div>`;
 }
 
-function scoutingPanel(opponent, s) {
+// Character plans in library scouting, click-to-edit like the game plan:
+// the generic plan vs their character, plus the matchup notes for my
+// character vs theirs (shown once written, or while being edited).
+function charPlanKey(opp, mine) { return (opp.trim() + '|' + (mine || '').trim()).toLowerCase(); }
+function charPlanBox(opp, mine, editing, matchMine) {
+  const label = mine ? `${mine.toUpperCase()} VS ${opp.toUpperCase()}` : `VS ${opp.toUpperCase()}`;
+  const text = charPlanText(S.data, opp, mine);
+  const key = charPlanKey(opp, mine);
+  if (editing) {
+    const placeholder = mine ? `What matters in ${mine} vs ${opp}…` : `General plan vs ${opp}…`;
+    return `
+  <div class="plan-box cplan-box">
+    <div class="plan-label">${esc(label)}</div>
+    <textarea id="scoutCharPlanInput" rows="4" style="margin-top:5px" placeholder="${esc(placeholder)}" data-blur="saveScoutCharPlan"
+      data-key="${esc(key)}" data-opp="${esc(opp)}" data-mine="${esc(mine || '')}">${esc(text)}</textarea>
+    ${!mine && matchMine && !charPlanText(S.data, opp, matchMine) ? `<div class="btn" style="margin-top:6px;padding:4px 9px;font-size:11.5px;align-self:flex-start;display:inline-block"
+      title="add notes specific to ${esc(matchMine)} vs ${esc(opp)}"
+      data-mousedown="addMatchupPlan" data-arg="${esc(matchMine)}">+ Add ${esc(matchMine)} vs ${esc(opp)} plan</div>` : ''}
+  </div>`;
+  }
+  return `
+  <div class="plan-box cplan-box editable" title="click to edit" data-click="editScoutCharPlan" data-key="${esc(key)}">
+    <div class="plan-label">${esc(label)}</div>
+    <div class="plan-text">${text ? esc(text) : `<span class="muted">No plan vs ${esc(opp)} yet — click to add one.</span>`}</div>
+  </div>`;
+}
+function charPlanBoxes(m, s) {
+  if (!m || !m.opponentCharacter) return '';
+  const opp = m.opponentCharacter;
+  let html = charPlanBox(opp, null, ui.editingScoutCharPlan === charPlanKey(opp, null), m.myCharacter);
+  if (m.myCharacter) {
+    const editing = ui.editingScoutCharPlan === charPlanKey(opp, m.myCharacter);
+    if (editing || charPlanText(s, opp, m.myCharacter)) html += charPlanBox(opp, m.myCharacter, editing);
+  }
+  return html;
+}
+function setLocalCharPlan(opp, mine, text) {
+  const list = S.data.characterPlans = S.data.characterPlans || [];
+  const i = list.findIndex(p => sameName(p.opponentCharacter, opp) && sameName(p.myCharacter, mine));
+  text = text.trim();
+  if (!text) { if (i >= 0) list.splice(i, 1); }
+  else if (i >= 0) list[i].text = text;
+  else list.push({ opponentCharacter: opp, myCharacter: mine || null, text });
+}
+
+// Opponent game plan in library scouting: a box that turns into a textarea
+// on click and back into a box on blur (saving it).
+function scoutPlanBox(opponent, plan, editing) {
+  return editing ? `
+  <div class="plan-box">
+    <div class="plan-label">GAME PLAN</div>
+    <textarea id="scoutGamePlanInput" rows="4" style="margin-top:5px" placeholder="Game plan for ${esc(opponent)}…" data-blur="saveScoutPlan"
+      data-opp="${esc(opponent)}" data-key="${esc(opponent.toLowerCase())}">${esc(plan)}</textarea>
+  </div>` : `
+  <div class="plan-box editable" title="click to edit" data-click="editScoutPlan" data-arg="${esc(opponent)}">
+    <div class="plan-label">GAME PLAN</div>
+    <div class="plan-text">${plan ? esc(plan) : '<span class="muted">No game plan yet — click to add one.</span>'}</div>
+  </div>`;
+}
+
+function scoutingPanel(opponent, s, m) {
   const past = s.matches.filter(m => m.opponent.toLowerCase() === opponent.toLowerCase() && m.result);
   const wins = past.filter(m => m.result === 'W').length;
   const losses = past.filter(m => m.result === 'L').length;
@@ -649,10 +725,8 @@ function scoutingPanel(opponent, s) {
     ${habits.length === 0 ? '<div class="muted" style="font-size:12.5px">Tag a note #habit to start building this.</div>' :
       habits.slice(0, 5).map(h => `<div class="habit-line">${esc(stripInlineTags(h.text))}</div>`).join('')}
   </div>
-  <div class="plan-box">
-    <div class="plan-label">GAME PLAN</div>
-    <div class="plan-text">${plan ? esc(plan) : '<span class="muted">No game plan yet — add one from the player page.</span>'}</div>
-  </div>
+  ${scoutPlanBox(opponent, plan, ui.editingScoutPlan === opponent.toLowerCase())}
+  ${charPlanBoxes(m, s)}
   <div class="col" style="gap:6px;margin-top:auto">
     <div class="slabel" style="font-size:11px">PAST SETS</div>
     ${past.length === 0 ? '<div class="muted" style="font-size:12px">No finished sets recorded yet.</div>' :
@@ -1197,7 +1271,39 @@ const handlers = {
     if (!opponentCharacter) return;
     const myCharacter = el.dataset.mine || null;
     if (el.value.trim() === charPlanText(S.data, opponentCharacter, myCharacter).trim()) return; // unchanged
+    setLocalCharPlan(opponentCharacter, myCharacter, el.value); // show it right away, before the state push
     post({ action: 'setCharacterPlan', opponentCharacter, myCharacter, text: el.value });
+  },
+  editScoutCharPlan(el) {
+    ui.editingScoutCharPlan = el.dataset.key;
+    render();
+    const ta = document.getElementById('scoutCharPlanInput');
+    if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+  },
+  saveScoutCharPlan(el) {
+    handlers.saveCharacterPlan(el);
+    if (!el.isConnected) return; // removed by a re-render, not left by the user (see saveScoutPlan)
+    ui.editingScoutCharPlan = null;
+    // Swap just this box back (see saveScoutPlan); an emptied matchup box goes away.
+    const opp = el.dataset.opp, mine = el.dataset.mine || null;
+    const old = el.closest('.plan-box');
+    if (mine && !charPlanText(S.data, opp, mine)) { old.remove(); return; }
+    const tmp = document.createElement('div');
+    tmp.innerHTML = charPlanBox(opp, mine, false);
+    const box = tmp.firstElementChild;
+    box.addEventListener('click', () => handlers.editScoutCharPlan(box));
+    old.replaceWith(box);
+  },
+  // From the general plan's editor (shown while there's no matchup plan
+  // yet): saves the general plan and opens an empty matchup box to edit.
+  addMatchupPlan(el, mine) {
+    const ta = el.closest('.plan-box').querySelector('textarea');
+    handlers.saveCharacterPlan(ta);
+    ta.dataset.blur = ''; // saved just now; the re-render below needn't save again
+    ui.editingScoutCharPlan = charPlanKey(ta.dataset.opp, mine);
+    render();
+    const next = document.getElementById('scoutCharPlanInput');
+    if (next) next.focus();
   },
   stopRecording() { post({ action: 'stopRecording' }); },
   openVideo(el, id) { post({ action: 'openVideo', matchId: id }); },
@@ -1312,8 +1418,36 @@ const handlers = {
     if (val !== null) post({ action: 'setFocusGoal', text: val });
   },
   saveGamePlan(el) {
-    const opponent = S.data.page === 'live' ? S.data.recording.opponent : S.data.playerName;
-    if (opponent) post({ action: 'setGamePlan', opponent, text: el.value });
+    // Library scouting passes its opponent on the field (data-opp), since
+    // the selected match may have changed before the blur save runs.
+    const opponent = el.dataset.opp || (S.data.page === 'live' ? S.data.recording.opponent : S.data.playerName);
+    if (!opponent) return;
+    if (el.value.trim() === (S.data.gamePlans[opponent.toLowerCase()] || '').trim()) return; // unchanged
+    S.data.gamePlans[opponent.toLowerCase()] = el.value.trim(); // show it right away, before the state push
+    post({ action: 'setGamePlan', opponent, text: el.value });
+  },
+  editScoutPlan(el, opponent) {
+    ui.editingScoutPlan = opponent.toLowerCase();
+    render();
+    const ta = document.getElementById('scoutGamePlanInput');
+    if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+  },
+  saveScoutPlan(el) {
+    handlers.saveGamePlan(el);
+    // A blur from the field being removed by a state-push re-render isn't the
+    // user leaving it: the re-render restores focus and the draft, so stay
+    // in edit mode.
+    if (!el.isConnected) return;
+    ui.editingScoutPlan = null;
+    // Swap just this box back: a full re-render here (blur fires on
+    // mousedown) would replace whatever was clicked and swallow the click,
+    // e.g. selecting another match.
+    const opponent = el.dataset.opp;
+    const tmp = document.createElement('div');
+    tmp.innerHTML = scoutPlanBox(opponent, S.data.gamePlans[opponent.toLowerCase()] || '', false);
+    const box = tmp.firstElementChild;
+    box.addEventListener('click', () => handlers.editScoutPlan(box, opponent));
+    el.closest('.plan-box').replaceWith(box);
   },
   // Each settings input saves itself on blur. Only the field that lost
   // focus is sent, so a stale value in another tab can never overwrite a
