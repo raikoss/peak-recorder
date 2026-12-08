@@ -749,6 +749,16 @@ function renderPlayer(s) {
   matches.forEach(m => m.notes.forEach(n => { if ((n.tags || []).includes('habit')) habits.push(n); }));
   const plan = s.gamePlans[(opponent || '').toLowerCase()] || '';
 
+  // Characters this player was recorded on, most-played first.
+  const charMap = new Map(); // lowercased -> { name, count }
+  matches.forEach(m => {
+    if (!m.opponentCharacter) return;
+    const k = m.opponentCharacter.trim().toLowerCase();
+    if (!charMap.has(k)) charMap.set(k, { name: m.opponentCharacter.trim(), count: 0 });
+    charMap.get(k).count++;
+  });
+  const playedChars = [...charMap.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+
   const stageMap = {};
   matches.forEach(m => (m.stages || []).forEach(st => {
     stageMap[st] = stageMap[st] || { w: 0, l: 0 };
@@ -766,6 +776,11 @@ function renderPlayer(s) {
       <div class="col" style="gap:3px">
         <div style="font:800 21.5px Sora,sans-serif">${esc(opponent)}</div>
         <div class="muted" style="font-size:12.5px">${matches.length} recorded match${matches.length === 1 ? '' : 'es'}</div>
+        ${playedChars.length ? `
+        <div class="row" style="gap:5px;flex-wrap:wrap;margin-top:3px">
+          ${playedChars.map(c => `<span class="chip char-chip-link" style="${OPP_CHIP}" title="${c.count} recorded match${c.count === 1 ? '' : 'es'} as ${esc(c.name)} · open character page"
+            data-click="openCharacter" data-arg="${esc(c.name)}">${charIcon(c.name)}${esc(c.name)}<span style="opacity:.65;font-weight:400">×${c.count}</span></span>`).join('')}
+        </div>` : ''}
       </div>
       <div class="row" style="margin-left:auto;gap:10px">
         <div class="stat-box"><div class="stat-num" style="color:${losses > wins ? '#ff8f8f' : '#7fe8ad'}">${wins}–${losses}</div><div class="stat-lbl">sets</div></div>
