@@ -363,7 +363,7 @@ document.addEventListener('click', e => {
 const ui = { filter: '', filterStage: '', filterCharacter: '', charFilterOpen: false, selectedMatchId: null, revealSelected: false, activeTags: [], editingNoteId: null, editingTags: [],
   composerGame: null, editingGame: null, // composerGame null = auto (live) / whole-match (vod)
   settingsTab: 'recording', settingsSaved: false, showWsPassword: false,
-  selectedCharacter: null, charSearch: '' };
+  selectedCharacter: null, charSearch: '', charSort: 'sets' };
 
 // ================= LIBRARY (turn 2a) =================
 
@@ -732,6 +732,25 @@ function renderPlayer(s) {
 }
 
 // ================= CHARACTERS =================
+
+// Win-rate sorts put characters with no scored sets last; ties fall back to
+// more sets first, so a 1-set 0% doesn't outrank a well-sampled bad matchup
+// at equal rates.
+const byRate = dir => (a, b) => (a.rate === null) - (b.rate === null) || dir * ((a.rate ?? 0) - (b.rate ?? 0));
+const CHAR_SORTS = [
+  { id: 'sets', label: 'Most sets', cmp: (a, b) => b.sets - a.sets },
+  { id: 'best', label: 'Highest win rate', cmp: byRate(-1) },
+  { id: 'worst', label: 'Lowest win rate', cmp: byRate(1) },
+  { id: 'name', label: 'Name', cmp: (a, b) => a.name.localeCompare(b.name) },
+];
+function charRowStat(c, sort) {
+  if (!c.sets) return '';
+  const record = `${c.w}–${c.l}`;
+  if (sort.id !== 'best' && sort.id !== 'worst') return record;
+  const pct = Math.round(100 * c.rate);
+  const color = pct >= 50 ? '#7fe8ad' : '#ff8f8f';
+  return `<span style="color:${color};font-weight:600">${pct}%</span> · ${record}`;
+}
 // Generic plan per opponent character + matchup notes per character I play.
 // Only names actually seen (detected in matches, or with a saved plan) are
 // listed: plans are looked up by the site's detected name, so a hardcoded
@@ -747,7 +766,18 @@ function renderCharacters(s) {
   };
   s.matches.forEach(m => { if (m.opponentCharacter) entry(m.opponentCharacter).matches.push(m); });
   plans.forEach(p => entry(p.opponentCharacter));
-  const all = [...byName.values()].sort((a, b) => b.matches.length - a.matches.length || a.name.localeCompare(b.name));
+  // Set-level stats (scored sets only), plus game counts for the tooltip.
+  [...byName.values()].forEach(c => {
+    const fin = c.matches.filter(m => m.result);
+    c.w = fin.filter(m => m.result === 'W').length;
+    c.l = fin.length - c.w;
+    c.sets = fin.length;
+    c.rate = c.sets ? c.w / c.sets : null;
+    c.gw = fin.reduce((a, m) => a + (m.gamesWon || 0), 0);
+    c.gl = fin.reduce((a, m) => a + (m.gamesLost || 0), 0);
+  });
+  const sort = CHAR_SORTS.find(o => o.id === ui.charSort) || CHAR_SORTS[0];
+  const all = [...byName.values()].sort((a, b) => sort.cmp(a, b) || b.sets - a.sets || b.matches.length - a.matches.length || a.name.localeCompare(b.name));
   const hasPlan = c => plans.some(p => sameName(p.opponentCharacter, c.name));
   const q = (ui.charSearch || '').trim().toLowerCase();
   const shown = q ? all.filter(c => c.name.toLowerCase().includes(q)) : all;
@@ -768,12 +798,16 @@ function renderCharacters(s) {
   const list = `
     <div class="char-list">
       <div class="search"><input id="charSearchInput" type="text" placeholder="Find character…" value="${esc(ui.charSearch)}" data-input="charSearch"></div>
+      <div class="filter-row" style="margin:0 14px 8px">
+        <select id="charSortSelect" data-input="charSort" title="Sort characters">
+          ${CHAR_SORTS.map(o => `<option value="${o.id}" ${o === sort ? 'selected' : ''}>Sort: ${o.label}</option>`).join('')}
+        </select>
+      </div>
       <div class="char-list-items">
         ${shown.length === 0 ? '<div class="empty">No match.</div>' : shown.map(c => {
-          const r = setRecord(c.matches);
           return `<div class="char-row ${sel && c === sel ? 'selected' : ''}" data-click="selectCharacter" data-arg="${esc(c.name)}">
             ${charIcon(c.name)}<span>${esc(c.name)}</span>${hasPlan(c) ? '<span class="has-plan" title="has a plan"></span>' : ''}
-            <span class="rec">${c.matches.length ? `${r.w}–${r.l}` : ''}</span>
+            <span class="rec" title="${c.sets ? `${c.w}–${c.l} in sets · ${c.gw}–${c.gl} in games` : 'no scored sets yet'}">${charRowStat(c, sort)}</span>
           </div>`;
         }).join('')}
       </div>
@@ -1157,6 +1191,7 @@ const handlers = {
   openCharacter(el, c) { ui.selectedCharacter = c; ui.charSearch = ''; post({ action: 'navigate', page: 'characters', character: c }); },
   selectCharacter(el, c) { ui.selectedCharacter = c; render(); },
   charSearch(el) { ui.charSearch = el.value; render(); },
+  charSort(el) { ui.charSort = el.value; render(); },
   saveCharacterPlan(el) {
     const opponentCharacter = el.dataset.opp;
     if (!opponentCharacter) return;
