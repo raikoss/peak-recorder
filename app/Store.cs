@@ -37,10 +37,21 @@ public sealed class MatchRecord
     public List<Note> Notes { get; set; } = [];
 }
 
+/// <summary>A plan against an opponent's character: generic when
+/// <see cref="MyCharacter"/> is null, otherwise matchup-specific notes for
+/// that pairing. Names are display names as the site reports them.</summary>
+public sealed class CharacterPlan
+{
+    public string OpponentCharacter { get; set; } = "";
+    public string? MyCharacter { get; set; }
+    public string Text { get; set; } = "";
+}
+
 public sealed class AppData
 {
     public string FocusGoal { get; set; } = "";
     public Dictionary<string, string> GamePlans { get; set; } = []; // opponent (lowercased) -> free text
+    public List<CharacterPlan> CharacterPlans { get; set; } = [];
     public List<MatchRecord> Matches { get; set; } = [];
 }
 
@@ -112,6 +123,12 @@ public sealed class Store
             CREATE TABLE IF NOT EXISTS game_plans (
                 opponent TEXT PRIMARY KEY,
                 text     TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS character_plans (
+                opponent_character TEXT NOT NULL COLLATE NOCASE,
+                my_character       TEXT NOT NULL DEFAULT '' COLLATE NOCASE, -- '' = generic plan
+                text               TEXT NOT NULL,
+                PRIMARY KEY (opponent_character, my_character)
             );
             CREATE TABLE IF NOT EXISTS settings (
                 key   TEXT PRIMARY KEY,
@@ -191,6 +208,19 @@ public sealed class Store
                 cmd.CommandText = "SELECT opponent, text FROM game_plans";
                 using var r = cmd.ExecuteReader();
                 while (r.Read()) data.GamePlans[r.GetString(0)] = r.GetString(1);
+            }
+
+            using (var cmd = conn.CreateCommand())
+            {
+                cmd.CommandText = "SELECT opponent_character, my_character, text FROM character_plans ORDER BY opponent_character, my_character";
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                    data.CharacterPlans.Add(new CharacterPlan
+                    {
+                        OpponentCharacter = r.GetString(0),
+                        MyCharacter = r.GetString(1) is { Length: > 0 } mine ? mine : null,
+                        Text = r.GetString(2),
+                    });
             }
 
             var byId = new Dictionary<string, MatchRecord>();
@@ -357,6 +387,35 @@ public sealed class Store
 
     public void SetGamePlan(string opponent, string text) =>
         Mutate(conn => UpsertGamePlan(conn, opponent.Trim().ToLowerInvariant(), text.Trim()));
+
+    /// <summary>Saves the generic plan vs <paramref name="opponentCharacter"/>
+    /// (<paramref name="myCharacter"/> null/blank) or the matchup notes for
+    /// that pairing. Blank text deletes the plan.</summary>
+    public void SetCharacterPlan(string opponentCharacter, string? myCharacter, string text)
+    {
+        var opp = opponentCharacter.Trim();
+        if (opp.Length == 0) return;
+        var mine = myCharacter?.Trim() ?? "";
+        Mutate(conn =>
+        {
+            using var cmd = conn.CreateCommand();
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                cmd.CommandText = "DELETE FROM character_plans WHERE opponent_character = $opp AND my_character = $mine";
+            }
+            else
+            {
+                cmd.CommandText = """
+                    INSERT INTO character_plans (opponent_character, my_character, text) VALUES ($opp, $mine, $text)
+                    ON CONFLICT(opponent_character, my_character) DO UPDATE SET text = excluded.text
+                    """;
+                cmd.Parameters.AddWithValue("$text", text.Trim());
+            }
+            cmd.Parameters.AddWithValue("$opp", opp);
+            cmd.Parameters.AddWithValue("$mine", mine);
+            cmd.ExecuteNonQuery();
+        });
+    }
 
     /// <summary>Removes a pre-match record whose match never started, unless
     /// the user already jotted notes on it — those are worth keeping.</summary>

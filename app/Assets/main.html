@@ -116,6 +116,17 @@ textarea{resize:vertical;font-family:Sora,sans-serif}
 .player-body{flex:1;display:flex;min-height:0;overflow:hidden}
 .player-col{flex:1;padding:14px 20px;display:flex;flex-direction:column;gap:10px;min-width:0;overflow-y:auto}
 .player-col.left{border-right:1px solid rgba(255,255,255,.07)}
+.cplan-label{font:700 11px Sora,sans-serif;letter-spacing:.12em;color:#c3b3ff}
+.char-list{width:250px;flex:none;border-right:1px solid rgba(255,255,255,.07);display:flex;flex-direction:column;min-height:0}
+.char-list .search{margin:12px 14px 8px}
+.char-list-items{flex:1;overflow-y:auto}
+.char-row{padding:8px 14px;display:flex;align-items:center;gap:9px;border-left:2px solid transparent;cursor:pointer;font:400 13px Sora,sans-serif;color:#c6cde0}
+.char-row:hover{background:rgba(255,255,255,.03)}
+.char-row.selected{background:rgba(139,108,255,.12);border-left-color:#8b6cff;color:#fff;font-weight:600}
+.char-row .rec{margin-left:auto;font-size:11.5px;color:#6d7694}
+.char-row .has-plan{width:6px;height:6px;border-radius:50%;background:#7fe8ad;flex:none}
+.char-chip-link{cursor:pointer}
+.char-chip-link:hover{filter:brightness(1.25)}
 .set-row{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:10px;padding:9px 12px;display:flex;flex-direction:column;gap:4px;cursor:pointer}
 .set-row:hover{background:rgba(255,255,255,.07)}
 .sbar-row{display:flex;align-items:center;gap:8px;font:400 12px Sora,sans-serif;color:#a9b2cc}
@@ -218,27 +229,60 @@ function charIcon(name) {
   const url = S.data && S.data.characterIcons && S.data.characterIcons[name];
   return url ? `<img class="char-icon" src="${esc(url)}" alt="" onerror="this.remove()">` : '';
 }
+function sameName(a, b) { return (a || '').trim().toLowerCase() === (b || '').trim().toLowerCase(); }
+// Plan vs an opponent's character: generic when `mine` is empty, otherwise
+// the matchup notes for my character vs theirs.
+function charPlanText(s, opp, mine) {
+  const p = (s.characterPlans || []).find(p => sameName(p.opponentCharacter, opp) && sameName(p.myCharacter, mine));
+  return p ? p.text : '';
+}
+function charPlanTextarea(s, id, opp, mine, rows) {
+  const placeholder = mine ? `What matters in ${mine} vs ${opp}…` : `General plan vs ${opp}…`;
+  return `<textarea id="${id}" rows="${rows}" placeholder="${esc(placeholder)}" data-blur="saveCharacterPlan"
+    data-key="${esc(opp + '|' + (mine || ''))}" data-opp="${esc(opp)}" data-mine="${esc(mine || '')}">${esc(charPlanText(s, opp, mine))}</textarea>`;
+}
+// Chip for a character that opens its Characters page (plain chip in the overlay).
+function charChip(name, style, s) {
+  const link = s && !s.overlay;
+  return `<span class="chip${link ? ' char-chip-link' : ''}" style="${style}"${link ? ` title="open character page" data-click="openCharacter" data-arg="${esc(name)}"` : ''}>${charIcon(name)}${esc(name)}</span>`;
+}
+const MY_CHIP = 'background:rgba(255,77,148,.14);color:#ff9dc4';
+const OPP_CHIP = 'background:rgba(139,108,255,.16);color:#c3b3ff';
+function setRecord(list) {
+  const fin = list.filter(m => m.result);
+  return { w: fin.filter(m => m.result === 'W').length, l: fin.filter(m => m.result === 'L').length };
+}
 function resultLabel(m) {
   if (!m.result) return null;
   return { text: `${m.result} ${m.gamesWon}–${m.gamesLost}`, cls: m.result === 'W' ? 'win' : 'loss' };
 }
 
 // ---- preserve focus/selection of the active input across full re-renders ----
+// State pushes arrive often mid-match (score, stage, character updates), and
+// every one re-renders the page. The field being typed in keeps its focus
+// AND its unsaved text; data-key identifies what the field edits (e.g. which
+// character's plan), so a draft never lands in a field that now edits
+// something else — that draft is saved to where it belonged instead.
 function withPreservedFocus(fn) {
   const el = document.activeElement;
   let saved = null;
   if (el && el.id && document.getElementById('app').contains(el)) {
-    saved = { id: el.id, value: el.value, start: el.selectionStart, end: el.selectionEnd };
+    saved = { el, id: el.id, key: el.dataset.key || '', value: el.value, start: el.selectionStart, end: el.selectionEnd };
   }
   fn();
-  if (saved) {
-    const again = document.getElementById(saved.id);
-    if (again) {
-      again.focus();
-      if (again.value === saved.value && again.setSelectionRange) {
-        try { again.setSelectionRange(saved.start, saved.end); } catch { }
-      }
-    }
+  if (!saved) return;
+  const again = document.getElementById(saved.id);
+  if (!again || (again.dataset.key || '') !== saved.key) {
+    // The field is gone (or repurposed) and the removed element never got
+    // its blur event: run its save handler on the detached element.
+    const h = saved.el.dataset.blur && handlers[saved.el.dataset.blur];
+    if (h) h(saved.el);
+    return;
+  }
+  again.focus();
+  if (again.type !== 'checkbox' && again.value !== saved.value) again.value = saved.value;
+  if (again.setSelectionRange) {
+    try { again.setSelectionRange(saved.start, saved.end); } catch { }
   }
 }
 
@@ -250,6 +294,7 @@ function render() {
     if (!s) { app.innerHTML = ''; return; }
     if (s.page === 'settings') app.innerHTML = renderSettings(s);
     else if (s.page === 'player') app.innerHTML = renderPlayer(s);
+    else if (s.page === 'characters') app.innerHTML = renderCharacters(s);
     else if (s.page === 'live') app.innerHTML = renderLive(s);
     else app.innerHTML = renderLibrary(s);
     const list = app.querySelector('.match-list');
@@ -317,7 +362,8 @@ document.addEventListener('click', e => {
 
 const ui = { filter: '', filterStage: '', filterCharacter: '', charFilterOpen: false, selectedMatchId: null, revealSelected: false, activeTags: [], editingNoteId: null, editingTags: [],
   composerGame: null, editingGame: null, // composerGame null = auto (live) / whole-match (vod)
-  settingsTab: 'recording', settingsSaved: false, showWsPassword: false };
+  settingsTab: 'recording', settingsSaved: false, showWsPassword: false,
+  selectedCharacter: null, charSearch: '' };
 
 // ================= LIBRARY (turn 2a) =================
 
@@ -379,6 +425,7 @@ function renderLibrary(s) {
     </div>
     <div class="sidebar-foot">
       <span>${filtered.length === s.matches.length ? `${s.matches.length} recordings` : `${filtered.length} of ${s.matches.length}`}</span>
+      <span class="link" data-click="openCharacters">Characters</span>
       <span class="link" data-click="openSettings">Settings</span>
     </div>
   </div>
@@ -434,8 +481,8 @@ function matchDetail(m, s) {
     </div>
     <div class="detail-chips">
       ${stages}
-      ${m.myCharacter ? `<span class="chip" style="background:rgba(255,77,148,.14);color:#ff9dc4">${charIcon(m.myCharacter)}${esc(m.myCharacter)}</span>` : ''}
-      ${m.opponentCharacter ? `<span class="chip" style="background:rgba(139,108,255,.16);color:#c3b3ff">${charIcon(m.opponentCharacter)}${esc(m.opponentCharacter)}</span>` : ''}
+      ${m.myCharacter ? charChip(m.myCharacter, MY_CHIP, s) : ''}
+      ${m.opponentCharacter ? charChip(m.opponentCharacter, OPP_CHIP, s) : ''}
     </div>
   </div>
   <div class="body">
@@ -684,6 +731,117 @@ function renderPlayer(s) {
   </div>`;
 }
 
+// ================= CHARACTERS =================
+// Generic plan per opponent character + matchup notes per character I play.
+// Only names actually seen (detected in matches, or with a saved plan) are
+// listed: plans are looked up by the site's detected name, so a hardcoded
+// roster could drift from it.
+
+function renderCharacters(s) {
+  const plans = s.characterPlans || [];
+  const byName = new Map(); // lowercased -> { name, matches: [] }
+  const entry = name => {
+    const k = name.trim().toLowerCase();
+    if (!byName.has(k)) byName.set(k, { name: name.trim(), matches: [] });
+    return byName.get(k);
+  };
+  s.matches.forEach(m => { if (m.opponentCharacter) entry(m.opponentCharacter).matches.push(m); });
+  plans.forEach(p => entry(p.opponentCharacter));
+  const all = [...byName.values()].sort((a, b) => b.matches.length - a.matches.length || a.name.localeCompare(b.name));
+  const hasPlan = c => plans.some(p => sameName(p.opponentCharacter, c.name));
+  const q = (ui.charSearch || '').trim().toLowerCase();
+  const shown = q ? all.filter(c => c.name.toLowerCase().includes(q)) : all;
+
+  const want = ui.selectedCharacter || s.characterName;
+  const sel = all.find(c => sameName(c.name, want)) || shown[0] || null;
+
+  const header = `
+    <div class="player-hdr">
+      <span class="link" data-click="openLibrary">← Library</span><span class="muted">/</span><span style="font:600 13.5px Sora,sans-serif;color:#a9b2cc">Characters</span>
+    </div>`;
+
+  if (all.length === 0) {
+    return `<div class="main" style="width:100%">${header}
+      <div class="empty" style="margin:auto">No characters yet.<br>Characters show up here once they're detected in a match.</div></div>`;
+  }
+
+  const list = `
+    <div class="char-list">
+      <div class="search"><input id="charSearchInput" type="text" placeholder="Find character…" value="${esc(ui.charSearch)}" data-input="charSearch"></div>
+      <div class="char-list-items">
+        ${shown.length === 0 ? '<div class="empty">No match.</div>' : shown.map(c => {
+          const r = setRecord(c.matches);
+          return `<div class="char-row ${sel && c === sel ? 'selected' : ''}" data-click="selectCharacter" data-arg="${esc(c.name)}">
+            ${charIcon(c.name)}<span>${esc(c.name)}</span>${hasPlan(c) ? '<span class="has-plan" title="has a plan"></span>' : ''}
+            <span class="rec">${c.matches.length ? `${r.w}–${r.l}` : ''}</span>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+
+  if (!sel) return `<div class="main" style="width:100%">${header}<div class="player-body">${list}<div class="player-col"></div></div></div>`;
+
+  const r = setRecord(sel.matches);
+  const games = sel.matches.filter(m => m.result).reduce((a, m) => [a[0] + (m.gamesWon || 0), a[1] + (m.gamesLost || 0)], [0, 0]);
+  // Matchup sections: every character I've played, plus any with a saved
+  // matchup plan vs this one; most-played first.
+  const mine = new Map();
+  s.matches.forEach(m => {
+    if (!m.myCharacter) return;
+    const k = m.myCharacter.trim().toLowerCase();
+    if (!mine.has(k)) mine.set(k, { name: m.myCharacter.trim(), played: 0, vs: [] });
+    mine.get(k).played++;
+    if (sameName(m.opponentCharacter, sel.name)) mine.get(k).vs.push(m);
+  });
+  plans.filter(p => p.myCharacter && sameName(p.opponentCharacter, sel.name)).forEach(p => {
+    const k = p.myCharacter.trim().toLowerCase();
+    if (!mine.has(k)) mine.set(k, { name: p.myCharacter.trim(), played: 0, vs: [] });
+  });
+  const myChars = [...mine.values()].sort((a, b) => b.vs.length - a.vs.length || b.played - a.played || a.name.localeCompare(b.name));
+
+  const detail = `
+    <div class="player-col left">
+      <div class="row" style="gap:12px">
+        ${charIcon(sel.name).replace('class="char-icon"', 'class="char-icon" style="width:44px;height:44px;border-radius:10px"')}
+        <div class="col" style="gap:3px">
+          <div style="font:800 21.5px Sora,sans-serif">vs ${esc(sel.name)}</div>
+          <div class="muted" style="font-size:12.5px">${sel.matches.length} recorded match${sel.matches.length === 1 ? '' : 'es'} against this character</div>
+        </div>
+      </div>
+      <div class="row" style="gap:10px">
+        <div class="stat-box"><div class="stat-num" style="color:${r.l > r.w ? '#ff8f8f' : '#7fe8ad'}">${r.w}–${r.l}</div><div class="stat-lbl">sets</div></div>
+        <div class="stat-box"><div class="stat-num">${games[0]}–${games[1]}</div><div class="stat-lbl">games</div></div>
+      </div>
+      <div class="cplan-label" style="margin-top:6px">GENERAL PLAN VS ${esc(sel.name.toUpperCase())}</div>
+      ${charPlanTextarea(s, 'charPlanInput', sel.name, null, 5)}
+      <div class="cplan-label" style="margin-top:6px">MATCHUP NOTES</div>
+      ${myChars.length === 0 ? '<div class="muted" style="font-size:12.5px">Matchup notes per character you play show up once your own character has been detected in a match.</div>' :
+        myChars.map((c, i) => {
+          const mr = setRecord(c.vs);
+          return `<div class="col" style="gap:5px">
+            <div class="row" style="gap:7px;font:600 12.5px Sora,sans-serif;color:#ff9dc4">${charIcon(c.name)}${esc(c.name)} <span class="muted">vs</span> ${esc(sel.name)}
+              <span class="muted" style="margin-left:auto;font-weight:400;font-size:11.5px">${c.vs.length ? `${mr.w}–${mr.l} sets` : 'not played yet'}</span></div>
+            ${charPlanTextarea(s, 'matchupPlan-' + i, sel.name, c.name, 3)}
+          </div>`;
+        }).join('')}
+    </div>
+    <div class="player-col" style="flex:.8">
+      <div class="slabel">RECENT SETS VS ${esc(sel.name.toUpperCase())}</div>
+      ${sel.matches.length === 0 ? '<div class="empty">No recorded sets against this character yet.</div>' :
+        sel.matches.slice(0, 15).map(m => `
+          <div class="set-row" title="open match notes" data-click="openMatch" data-arg="${m.id}">
+            <div class="row" style="gap:8px">
+              <span style="font:600 13px Sora,sans-serif">${esc(m.opponent)}</span>
+              ${m.myCharacter ? `<span class="muted" style="font-size:11.5px">as ${esc(m.myCharacter)}</span>` : ''}
+              ${m.result ? `<span class="chip ${m.result === 'W' ? 'win' : 'loss'}" style="margin-left:auto">${m.result} ${m.gamesWon}–${m.gamesLost}</span>` : '<span class="muted" style="margin-left:auto;font-size:12px">not scored</span>'}
+            </div>
+            <div class="muted" style="font-size:11px">${fmtDate(m.startedAt)}${(m.stages || []).length ? ' · ' + esc(m.stages.join(', ')) : ''}</div>
+          </div>`).join('')}
+    </div>`;
+
+  return `<div class="main" style="width:100%">${header}<div class="player-body">${list}${detail}</div></div>`;
+}
+
 // ================= LIVE MATCH =================
 
 function renderLive(s) {
@@ -724,6 +882,20 @@ function renderLive(s) {
       <div class="slabel" style="color:#7fe8ad;font-size:11px">GAME PLAN</div>
       <textarea id="gamePlanInput" rows="${overlay ? 2 : 4}" placeholder="Game plan for ${esc(opponent)}…" data-blur="saveGamePlan">${esc(plan)}</textarea>
     </div>
+    ${m.opponentCharacter ? `
+    <div class="col" style="gap:6px">
+      <div class="cplan-label">VS ${esc(m.opponentCharacter.toUpperCase())}</div>
+      ${charPlanTextarea(s, 'charPlanInput', m.opponentCharacter, null, overlay ? 2 : 3)}
+    </div>
+    ${m.myCharacter ? `
+    <div class="col" style="gap:6px">
+      <div class="cplan-label">${esc(m.myCharacter.toUpperCase())} VS ${esc(m.opponentCharacter.toUpperCase())}</div>
+      ${charPlanTextarea(s, 'matchupPlanInput', m.opponentCharacter, m.myCharacter, overlay ? 2 : 3)}
+    </div>` : ''}` : `
+    <div class="col" style="gap:4px">
+      <div class="cplan-label">CHARACTER PLAN</div>
+      <div class="muted" style="font-size:12.5px">Appears once their character is picked.</div>
+    </div>`}
     <div class="col" style="gap:6px;${overlay ? '' : 'margin-top:auto'}">
       <div class="slabel" style="font-size:11px">PAST SETS</div>
       ${finished.length === 0 ? '<div class="muted" style="font-size:12px">No finished sets recorded yet.</div>' :
@@ -751,8 +923,8 @@ function renderLive(s) {
         <div class="muted" style="font-size:${overlay ? '11px' : '12.5px'}">${past.length === 0 ? 'first recorded match against this player' : `${past.length} recorded match${past.length === 1 ? '' : 'es'} before this one`}</div>
         ${m.myCharacter || m.opponentCharacter || (m.stages || []).length ? `
         <div class="row" style="gap:5px;flex-wrap:wrap;margin-top:2px">
-          ${m.myCharacter ? `<span class="chip" style="background:rgba(255,77,148,.14);color:#ff9dc4">${charIcon(m.myCharacter)}${esc(m.myCharacter)}</span>` : ''}
-          ${m.opponentCharacter ? `<span class="chip" style="background:rgba(139,108,255,.16);color:#c3b3ff">${charIcon(m.opponentCharacter)}${esc(m.opponentCharacter)}</span>` : ''}
+          ${m.myCharacter ? charChip(m.myCharacter, MY_CHIP, s) : ''}
+          ${m.opponentCharacter ? charChip(m.opponentCharacter, OPP_CHIP, s) : ''}
           ${(m.stages || []).map(st => `<span class="chip" style="background:rgba(255,255,255,.07);color:#a9b2cc">${esc(st)}</span>`).join('')}
         </div>` : ''}
       </div>
@@ -981,6 +1153,17 @@ const handlers = {
   openLive() { post({ action: 'navigate', page: 'live' }); },
   openLibrary() { post({ action: 'navigate', page: 'library' }); },
   openSettings() { post({ action: 'navigate', page: 'settings' }); },
+  openCharacters() { post({ action: 'navigate', page: 'characters', character: ui.selectedCharacter }); },
+  openCharacter(el, c) { ui.selectedCharacter = c; ui.charSearch = ''; post({ action: 'navigate', page: 'characters', character: c }); },
+  selectCharacter(el, c) { ui.selectedCharacter = c; render(); },
+  charSearch(el) { ui.charSearch = el.value; render(); },
+  saveCharacterPlan(el) {
+    const opponentCharacter = el.dataset.opp;
+    if (!opponentCharacter) return;
+    const myCharacter = el.dataset.mine || null;
+    if (el.value.trim() === charPlanText(S.data, opponentCharacter, myCharacter).trim()) return; // unchanged
+    post({ action: 'setCharacterPlan', opponentCharacter, myCharacter, text: el.value });
+  },
   stopRecording() { post({ action: 'stopRecording' }); },
   openVideo(el, id) { post({ action: 'openVideo', matchId: id }); },
   openMatch(el, id) {

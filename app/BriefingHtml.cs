@@ -70,9 +70,33 @@ internal static class BriefingHtml
         return stats;
     }
 
+    private static string? FindCharacterPlan(AppData data, string opponentCharacter, string? myCharacter) =>
+        data.CharacterPlans.Find(p =>
+            string.Equals(p.OpponentCharacter, opponentCharacter.Trim(), StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(p.MyCharacter ?? "", myCharacter?.Trim() ?? "", StringComparison.OrdinalIgnoreCase))?.Text;
+
+    /// <summary>The generic plan vs their character plus the matchup notes
+    /// for my character vs theirs, once the characters are detected.</summary>
+    private static string CharacterPlanBlocks(AppData data, string? myCharacter, string? opponentCharacter)
+    {
+        if (string.IsNullOrWhiteSpace(opponentCharacter))
+            return "<div class=\"cplanwait\">Character plan appears here once their character is picked.</div>";
+
+        var opp = Esc(opponentCharacter);
+        var generic = FindCharacterPlan(data, opponentCharacter, null);
+        var genericText = generic != null
+            ? Esc(generic)
+            : $"<span style=\"color:#6d7694\">No plan vs {opp} yet &mdash; add one from the live page or the Characters page.</span>";
+        var html = $"<div class=\"cplan\"><div class=\"cplanlabel\">VS {Esc(opponentCharacter.ToUpperInvariant())}</div><div class=\"plantext\">{genericText}</div></div>";
+
+        if (!string.IsNullOrWhiteSpace(myCharacter) && FindCharacterPlan(data, opponentCharacter, myCharacter) is { } matchup)
+            html += $"<div class=\"cplan\"><div class=\"cplanlabel\">{Esc(myCharacter.ToUpperInvariant())} VS {Esc(opponentCharacter.ToUpperInvariant())}</div><div class=\"plantext\">{Esc(matchup)}</div></div>";
+        return html;
+    }
+
     // ---- pages -----------------------------------------------------------------
 
-    public static string Full(string opponent, AppData data)
+    public static string Full(string opponent, AppData data, string? myCharacter = null, string? opponentCharacter = null)
     {
         var sc = Scout(data, opponent);
         var name = Esc(opponent);
@@ -89,6 +113,8 @@ internal static class BriefingHtml
         var plan = sc.GamePlan != null
             ? Esc(sc.GamePlan)
             : "Add a game plan from the player page and it'll show up here automatically next time you play this opponent.";
+
+        var charPlans = CharacterPlanBlocks(data, myCharacter, opponentCharacter);
 
         var focus = string.IsNullOrWhiteSpace(sc.FocusGoal)
             ? "Set a practice focus and it'll follow you into every match."
@@ -137,7 +163,10 @@ internal static class BriefingHtml
 .htext{font:600 14px/1.5 Sora,sans-serif;color:#f0e6ee}
 .plan{background:rgba(61,220,132,.07);border:1px solid rgba(61,220,132,.25);border-radius:11px;padding:11px 13px;display:flex;flex-direction:column;gap:4px}
 .planlabel{font:700 11px Sora,sans-serif;color:#7fe8ad;letter-spacing:.1em}
-.plantext{font:400 13.5px/1.55 Sora,sans-serif;color:#d4daea}
+.plantext{font:400 13.5px/1.55 Sora,sans-serif;color:#d4daea;white-space:pre-wrap}
+.cplan{background:rgba(139,108,255,.08);border:1px solid rgba(139,108,255,.3);border-radius:11px;padding:11px 13px;display:flex;flex-direction:column;gap:4px}
+.cplanlabel{font:700 11px Sora,sans-serif;color:#c3b3ff;letter-spacing:.1em}
+.cplanwait{font:400 12.5px Sora,sans-serif;color:#6d7694;padding:2px}
 .focus{background:linear-gradient(120deg,rgba(255,77,148,.12),rgba(69,196,255,.08));border:1px solid rgba(255,77,148,.25);border-radius:11px;padding:10px 13px;display:flex;gap:9px;align-items:baseline}
 .focuslabel{font:700 11px Sora,sans-serif;color:#ff9dc4;letter-spacing:.1em;flex:none}
 .col-side{width:310px;flex:none;display:flex;flex-direction:column;gap:9px}
@@ -166,6 +195,7 @@ internal static class BriefingHtml
 <div class="hlabel">HABITS TO WATCH FOR</div>
 {{habits}}
 <div class="plan"><div class="planlabel">YOUR GAME PLAN</div><div class="plantext">{{plan}}</div></div>
+{{charPlans}}
 <div class="focus"><span class="focuslabel">FOCUS</span><div class="htext">{{focus}}</div></div>
 </div>
 <div class="col-side">

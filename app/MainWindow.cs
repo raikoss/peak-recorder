@@ -35,9 +35,11 @@ internal sealed class MainWindow : Form
         if (_overlay) return;
         _page = page;
         _playerName = null;
+        _characterName = null;
         PushState();
     }
     private string? _playerName;
+    private string? _characterName;
     private string? _lastPhase;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -156,11 +158,14 @@ internal sealed class MainWindow : Form
             page = _page,
             overlay = _overlay,
             playerName = _playerName,
+            characterName = _characterName,
             focusGoal = snapshot.FocusGoal,
             matches = snapshot.Matches,
             gamePlans = snapshot.GamePlans,
+            characterPlans = snapshot.CharacterPlans,
             characterIcons = _icons.UrlMap(
-                snapshot.Matches.SelectMany(m => new[] { m.MyCharacter, m.OpponentCharacter })),
+                snapshot.Matches.SelectMany(m => new[] { m.MyCharacter, m.OpponentCharacter })
+                    .Concat(snapshot.CharacterPlans.SelectMany(p => new[] { p.OpponentCharacter, p.MyCharacter }))),
             recording = new
             {
                 isRecording = _recorder.IsRecording,
@@ -269,6 +274,7 @@ internal sealed class MainWindow : Form
                     if (_overlay) break; // overlay is pinned to the live page
                     _page = msg!["page"]?.GetValue<string>() ?? "library";
                     _playerName = msg["opponent"]?.GetValue<string>();
+                    _characterName = msg["character"]?.GetValue<string>();
                     PushState();
                     break;
 
@@ -307,6 +313,12 @@ internal sealed class MainWindow : Form
                 case "setGamePlan":
                     var opponent = msg!["opponent"]?.GetValue<string>();
                     if (!string.IsNullOrWhiteSpace(opponent)) _store.SetGamePlan(opponent, msg["text"]?.GetValue<string>() ?? "");
+                    break;
+
+                case "setCharacterPlan":
+                    var planChar = msg!["opponentCharacter"]?.GetValue<string>();
+                    if (!string.IsNullOrWhiteSpace(planChar))
+                        _store.SetCharacterPlan(planChar, msg["myCharacter"]?.GetValue<string>(), msg["text"]?.GetValue<string>() ?? "");
                     break;
 
                 case "stopRecording":

@@ -141,12 +141,12 @@ internal sealed class TrayAppContext : ApplicationContext
         else action();
     }
 
-    private void ShowBriefing(string opponent)
+    private void ShowBriefing(string opponent, bool preview = false)
     {
         CloseBriefing();
         _briefing = _config.BriefingStyle switch
         {
-            "full" => new BriefingWindow(opponent, _store.Snapshot()),
+            "full" => new BriefingWindow(opponent, preview ? null : _recorder.CurrentMatchRecordId, _store),
             "card" => new MainWindow(_config, _store, _recorder, _icons, overlay: true),
             _ => null,
         };
@@ -166,7 +166,7 @@ internal sealed class TrayAppContext : ApplicationContext
         {
             _mainWindow = new MainWindow(_config, _store, _recorder, _icons);
             // "Preview" on the settings page shows the briefing for a fake opponent.
-            _mainWindow.PreviewBriefingRequested += () => ShowBriefing("Zetsubing");
+            _mainWindow.PreviewBriefingRequested += () => ShowBriefing("Zetsubing", preview: true);
             _mainWindow.Show();
         }
         else
